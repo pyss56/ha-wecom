@@ -120,25 +120,27 @@ async def current_measurement(hass: HomeAssistant) -> dict:
 
 
 async def person_history(hass: HomeAssistant, person: str, days: int = 30) -> dict:
-    """从 afu_scale 独立库取某人近 days 天体重/体脂率快照序列。"""
+    """从 afu_scale 独立库取某人近 days 天体重/体脂率/BMI 快照序列。"""
     if not person:
-        return {"weight": [], "body_fat": []}
+        return {"weight": [], "body_fat": [], "bmi": []}
     resp = await _svc(hass, "get_history", {"person": person, "days": days})
-    weight, body_fat = [], []
+    weight, body_fat, bmi = [], [], []
     for m in resp.get("measurements", []):
         ts = m.get("ts")
         if not ts:
             continue
         try:
             dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone(TZ)
-            tstr = dt.strftime("%Y-%m-%d %H:%M")
+            tstr = dt.strftime("%Y-%m-%d %H:%M:%S")
         except Exception:
             continue
         if m.get("weight") is not None:
             weight.append((tstr, round(float(m["weight"]), 2)))
         if m.get("body_fat") is not None:
             body_fat.append((tstr, round(float(m["body_fat"]), 2)))
-    return {"weight": weight, "body_fat": body_fat}
+        if m.get("bmi") is not None:
+            bmi.append((tstr, round(float(m["bmi"]), 2)))
+    return {"weight": weight, "body_fat": body_fat, "bmi": bmi}
 
 
 def _fmt_time(iso_str):
@@ -180,6 +182,100 @@ def _range_pair(series, cutoff30, cutoff365):
     v30 = [v for dt, v in series if dt >= cutoff30]
     v365 = [v for dt, v in series if dt >= cutoff365]
     return _fmt(v30), _fmt(v365)
+
+
+def _parse_local(iso):
+    """ISO 时间转本地 naive datetime（用于与 person_history 的本地序列比较）。"""
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).astimezone(TZ).replace(tzinfo=None)
+    except Exception:
+        return None
+
+
+def _series_dt(history, key):
+    out = []
+    for ts, val in (history or {}).get(key, []):
+        try:
+            out.append((datetime.fromisoformat(str(ts)), float(val)))
+        except Exception:
+            continue
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def _delta_str(cv, pv):
+    if pv is None:
+        return ""
+    dv = cv - pv
+    if abs(dv) < 0.005:
+        return "持平"
+    return f"{'↑' if dv > 0 else '↓'}{abs(dv):.2f}"
+
+
+def _range_str(series, cur_dt, days, label, cv, unit):
+    cut = cur_dt - timedelta(days=days)
+    vals = [v for dt, v in series if dt >= cut]
+    if not vals:
+        return f"{label} —"
+    lo, hi = min(vals), max(vals)
+    mark = "↓" if cv < lo else ("↑" if cv > hi else "")
+    if abs(hi - lo) < 0.005:
+        return f"{label} {lo:.2f}{unit}{mark}"
+    return f"{label} {lo:.2f}~{hi:.2f}{unit}{mark}"
+
+
+def build_news_articles(m, history, history_long=None, image_url=None):
+    """按微信 news 展示规则构建图文：主图标题含体重，后续文本区域标题内换行带 30/365 天区间。
+
+    微信端仅第一条在列表外展示 title + 封面，后续条目只显示 title（不显示 description），
+    因此把每个维度拆成一个 article，并把区间行并入 title 换行显示。
+    区间统计不含本次测量；低于区间最低加 ↓、高于最高加 ↑。
+    """
+    person = m.get("person") or "未识别"
+    cur_dt = _parse_local(m.get("id")) or _parse_local(m.get("ts"))
+    if cur_dt is None:
+        cur_dt = datetime.now(TZ).replace(tzinfo=None)
+    long_h = history_long or history or {}
+    series = {
+        "weight": [p for p in _series_dt(long_h, "weight") if p[0] < cur_dt],
+        "bmi": [p for p in _series_dt(long_h, "bmi") if p[0] < cur_dt],
+        "body_fat": [p for p in _series_dt(long_h, "body_fat") if p[0] < cur_dt],
+    }
+
+    articles = []
+    wv = None
+    try:
+        if m.get("weight") is not None:
+            wv = float(m["weight"])
+    except (TypeError, ValueError):
+        wv = None
+    if image_url and wv is not None:
+        delta_w = _delta_str(wv, series["weight"][-1][1] if series["weight"] else None)
+        if delta_w == "持平":
+            delta_w = " 持平"
+        main_title = f"{person}　{cur_dt.strftime('%m-%d %H:%M')} · {wv:.2f}kg{delta_w}"
+        articles.append({"title": main_title, "url": image_url, "picurl": image_url})
+
+    for label, metric, unit in [("体重", "weight", "kg"), ("BMI", "bmi", ""), ("体脂率", "body_fat", "%")]:
+        raw = m.get(metric)
+        if raw is None:
+            continue
+        try:
+            cv = float(raw)
+        except (TypeError, ValueError):
+            continue
+        s = series[metric]
+        prev = s[-1][1] if s else None
+        delta = _delta_str(cv, prev)
+        if delta:
+            delta_txt = "持平" if delta == "持平" else f" {delta}"
+            head = f"{label} {cv:.2f}{unit}（较上次{delta_txt}）"
+        else:
+            head = f"{label} {cv:.2f}{unit}"
+        line = (f"{_range_str(s, cur_dt, 30, '30天', cv, unit)}"
+                f"　{_range_str(s, cur_dt, 365, '365天', cv, unit)}")
+        articles.append({"title": f"{head}\n{line}", "description": line})
+    return articles
 
 
 def format_push(m, history, history_long=None):

@@ -84,6 +84,26 @@ class WeComClient:
             raise RuntimeError(f"上传素材失败: {result.get('errmsg')}")
         return result['media_id']
 
+    def upload_img(self, data: bytes, filename: str = 'chart.png') -> str:
+        """上传图片到企业微信托管（media/uploadimg），返回可外链访问的图片 URL。"""
+        token = self._get_access_token()
+        url = f"{self.api_base_url}/cgi-bin/media/uploadimg"
+        resp = requests.post(
+            url, params={'access_token': token},
+            files={'media': (filename, data, 'image/png')}, timeout=20)
+        result = resp.json()
+        if result.get('errcode') != 0:
+            logger.error(f"上传图文图片失败: {result}")
+            raise RuntimeError(f"上传图文图片失败: {result.get('errmsg')}")
+        return result['url']
+
+    def send_news(self, articles: list, to_user: str = None) -> dict:
+        """发送图文消息（articles 1~8 条）。"""
+        payload = {'msgtype': 'news', 'news': {'articles': articles}}
+        if to_user:
+            payload['touser'] = to_user
+        return self._send(payload)
+
     def send_image(self, media_id: str, to_user: str = None) -> dict:
         payload = {'msgtype': 'image', 'image': {'media_id': media_id}}
         if to_user:

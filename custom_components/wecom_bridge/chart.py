@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""体脂秤推送趋势图：用 Pillow 画一张双 Y 轴折线图（体重 + 体脂率）。
+"""体脂秤推送趋势图：用 Pillow 画一张双 Y 轴折线图（体重 + BMI）。
 
 样式对齐旧版 matplotlib 图：蓝色实线圆点为体重（左轴），
-橙色虚线方块为体脂率（右轴），标题与坐标轴均为中文。
+橙色虚线方块为 BMI（右轴），标题与坐标轴均为中文。
 HA 容器自带 Pillow，不依赖 matplotlib；2 倍超采样后缩小，线条与文字更平滑。
 中文字体放在 /config/fonts/ 下（msyh.ttc / msyhbd.ttc / simhei.ttf），找不到时退回 DejaVu。
 """
@@ -153,17 +153,17 @@ def _vtext(img: Image.Image, text: str, font, fill, cx: float, cy: float,
 
 
 def render_trend_png(person: str, history: dict) -> bytes | None:
-    """渲染近 30 天体重 + 体脂率双轴趋势图，返回 PNG 字节；无数据返回 None。"""
+    """渲染近 30 天体重 + BMI 双轴趋势图，返回 PNG 字节；无数据返回 None。"""
     w_all = _points(history, "weight")
-    f_all = _points(history, "body_fat")
-    if not w_all and not f_all:
+    b_all = _points(history, "bmi")
+    if not w_all and not b_all:
         return None
 
     # 图中只画最近 30 天；统计区同时给出近 30 天 / 近 365 天最高最低
-    last_dt = max(dt for dt, _ in w_all + f_all)
+    last_dt = max(dt for dt, _ in w_all + b_all)
     cutoff30 = last_dt - timedelta(days=30)
     wpts = [(dt, v) for dt, v in w_all if dt >= cutoff30]
-    fpts = [(dt, v) for dt, v in f_all if dt >= cutoff30]
+    bpts = [(dt, v) for dt, v in b_all if dt >= cutoff30]
 
     img = Image.new("RGB", (W * S, H * S), BG)
     d = ImageDraw.Draw(img)
@@ -174,11 +174,11 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
 
     # 标题
     name = str(person or "")
-    d.text((W * S / 2, 20 * S), f"{name} | 体重与体脂率（近30天）",
+    d.text((W * S / 2, 20 * S), f"{name} | 体重与BMI（近30天）",
            font=_font(17, bold=True), fill=INK, anchor="mm")
 
     # 时间范围（左右留白，避免首尾点贴边）
-    all_dt = [dt for dt, _ in wpts] + [dt for dt, _ in fpts]
+    all_dt = [dt for dt, _ in wpts] + [dt for dt, _ in bpts]
     t0, t1 = min(all_dt), max(all_dt)
     span = (t1 - t0).total_seconds()
     if span <= 0:
@@ -200,10 +200,10 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
         return _nice_ticks(lo - pad, hi + pad, 5)
 
     wr = axis_range(wpts, 0.3)
-    fr = axis_range(fpts, 0.2)
+    br = axis_range(bpts, 0.2)
 
     # 网格（用左轴或右轴的刻度位置，统一以左轴为主）
-    ref = wr or fr
+    ref = wr or br
     ref_lo, ref_hi, ref_step = ref
     yticks_ref = _frange(ref_lo, ref_hi, ref_step)
     for v in yticks_ref:
@@ -252,16 +252,16 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
         d.text((lx + 10 * S, ly - 14 * S), lab, font=_font(13, bold=True),
                fill=BLUE, anchor="la")
 
-    # ---- 体脂率（右轴，橙色虚线 + 方块）----
-    if fr and fpts:
-        lo, hi, step = fr
-        def y_f(v):
+    # ---- BMI（右轴，橙色虚线 + 方块）----
+    if br and bpts:
+        lo, hi, step = br
+        def y_b(v):
             return (bottom - (v - lo) / (hi - lo) * ph) * S
         for v in _frange(lo, hi, step):
-            y = y_f(v)
+            y = y_b(v)
             d.text(((right + 8) * S, y), f"{v:.2f}", font=_font(11),
                    fill=ORANGE, anchor="lm")
-        xy = [(x_of(dt), y_f(v)) for dt, v in fpts]
+        xy = [(x_of(dt), y_b(v)) for dt, v in bpts]
         _dashed_polyline(d, xy, ORANGE, int(2.2 * S), dash=9.0, gap=6.0)
         hs = 4.0 * S
         for x, y in xy:
@@ -270,7 +270,7 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
 
     # 轴标题
     _vtext(img, "体重 (kg)", _font(12), BLUE, 22 * S, ((top + bottom) / 2) * S, 90)
-    _vtext(img, "体脂率 (%)", _font(12), ORANGE, (W - 16) * S,
+    _vtext(img, "BMI", _font(12), ORANGE, (W - 16) * S,
            ((top + bottom) / 2) * S, -90)
     # 横轴已是日期/时刻，不再额外占一行“日期”标题
 
@@ -295,7 +295,7 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
 
     stat_y = [bottom + 58]
     _stat_line("体重", w_all, "kg", BLUE)
-    _stat_line("体脂率", f_all, "%", ORANGE)
+    _stat_line("BMI", b_all, "", ORANGE)
 
     out = io.BytesIO()
     img.resize((W, H), Image.LANCZOS).save(out, format="PNG", optimize=True)

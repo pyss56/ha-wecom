@@ -177,6 +177,9 @@ class BridgeHub:
     async def async_send_image(self, media_id, to_user=None):
         return await self._call(self.client.send_image, media_id, to_user=to_user)
 
+    async def async_send_news(self, articles, to_user=None):
+        return await self._call(self.client.send_news, articles, to_user=to_user)
+
     async def async_on_state_changed(self, event):
         """体脂秤最近测量时间变化时，从 afu_scale 独立库取最新快照并推送给绑定用户。"""
         ev = event.data
@@ -218,7 +221,7 @@ class BridgeHub:
         await self.store.set_last_pushed_id(m["id"])
 
     async def _send_trend_push(self, m, targets):
-        """向 targets（企微 uid 列表）发送趋势图 + 文字摘要。"""
+        """向 targets（企微 uid 列表）发送图文消息：趋势图主图 + 各维度文本区域。"""
         person = m.get("person")
         history = await scale.person_history(self.hass, person)
         # 画图只取近 30 天，但底部统计与文案区间需要近 365 天数据，因此多取一份长历史
@@ -227,34 +230,38 @@ class BridgeHub:
             history_long = await scale.person_history(self.hass, person, days=365)
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("获取 365 天历史失败，仅用 30 天: %s", err)
-        content = scale.format_push(m, history, history_long)
-        # 趋势图（体重 + 体脂率）渲染成 PNG，上传一次素材后逐人发送
-        media_id = None
+        # 趋势图（体重 + BMI）渲染成 PNG，上传企微托管取图片 URL 后作为图文封面
+        image_url = None
         try:
             png = await self.hass.async_add_executor_job(
                 chart.render_trend_png, person, history_long or history)
             if png:
-                media_id = await self._call(
-                    self.client.upload_media, png, "trend.png")
+                image_url = await self._call(
+                    self.client.upload_img, png, "trend.png")
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("趋势图生成/上传失败，仅发送文字: %s", err)
+            _LOGGER.warning("趋势图生成/上传失败，降级为文字推送: %s", err)
+        articles = scale.build_news_articles(m, history, history_long, image_url) if image_url else []
+        content = scale.format_push(m, history, history_long)
         results = []
         for uid in targets:
-            item = {"uid": uid, "image_errcode": None, "text_errcode": None}
-            if media_id:
+            item = {"uid": uid}
+            if articles:
                 try:
-                    img_res = await self.async_send_image(media_id, to_user=uid)
-                    item["image_errcode"] = img_res.get("errcode")
-                    _LOGGER.info("趋势图推送给 %s(%s): errcode=%s",
-                                 uid, person, img_res.get("errcode"))
+                    res = await self.async_send_news(articles, to_user=uid)
+                    item["news_errcode"] = res.get("errcode")
+                    _LOGGER.info("图文推送给 %s(%s): errcode=%s",
+                                 uid, person, res.get("errcode"))
                 except Exception as err:  # noqa: BLE001
-                    item["image_error"] = str(err)
-                    _LOGGER.warning("趋势图推送给 %s 失败: %s", uid, err)
-            res = await self.async_send_text(content, to_user=uid)
-            item["text_errcode"] = res.get("errcode")
-            _LOGGER.info("推送给 %s(%s): errcode=%s", uid, person, res.get("errcode"))
+                    item["news_error"] = str(err)
+                    _LOGGER.warning("图文推送给 %s 失败，降级文字: %s", uid, err)
+            if "news_errcode" not in item or item["news_errcode"] != 0:
+                res = await self.async_send_text(content, to_user=uid)
+                item["text_errcode"] = res.get("errcode")
+                _LOGGER.info("文字降级推送给 %s(%s): errcode=%s",
+                             uid, person, res.get("errcode"))
             results.append(item)
-        return {"media_id": media_id, "results": results, "content": content}
+        return {"image_url": image_url, "articles": articles,
+                "results": results, "content": content}
 
     async def async_push_latest(self, person=None, to_user=None):
         """手动补发最近一次测量（默认按绑定推送）；不改变已推送游标。"""
