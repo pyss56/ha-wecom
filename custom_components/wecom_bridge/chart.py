@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw, ImageFont
 _LOGGER = logging.getLogger(__name__)
 
 S = 2  # 超采样倍数
-W, H = 800, 540
+W, H = 1080, 440  # 约 2.45:1，匹配微信图文卡片封面区域比例，避免上下被裁
 BG = "#ffffff"
 INK = "#1f1f1f"
 SUB = "#666666"
@@ -169,13 +169,13 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
     d = ImageDraw.Draw(img)
 
     left, right = 78, W - 96
-    top, bottom = 56, H - 120
+    top, bottom = 46, H - 130
     pw, ph = right - left, bottom - top
 
     # 标题
     name = str(person or "")
-    d.text((W * S / 2, 24 * S), f"{name} | 体重与体脂率（近30天）",
-           font=_font(18, bold=True), fill=INK, anchor="mm")
+    d.text((W * S / 2, 20 * S), f"{name} | 体重与体脂率（近30天）",
+           font=_font(17, bold=True), fill=INK, anchor="mm")
 
     # 时间范围（左右留白，避免首尾点贴边）
     all_dt = [dt for dt, _ in wpts] + [dt for dt, _ in fpts]
@@ -184,7 +184,7 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
     if span <= 0:
         t0, t1 = t0 - timedelta(hours=12), t1 + timedelta(hours=12)
         span = (t1 - t0).total_seconds()
-    xlo, xhi = t0 - timedelta(seconds=span * 0.06), t1 + timedelta(seconds=span * 0.08)
+    xlo, xhi = t0 - timedelta(seconds=span * 0.06), t1 + timedelta(seconds=span * 0.16)
     xspan = (xhi - xlo).total_seconds()
 
     def x_of(dt):
@@ -224,7 +224,7 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
         if lab in seen_labels:
             continue
         seen_labels.add(lab)
-        d.text((x, (bottom + 12) * S), lab,
+        d.text((x, (bottom + 9) * S), lab,
                font=_font(11), fill="#333333", anchor="ma")
 
     # 绘图边框
@@ -272,8 +272,7 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
     _vtext(img, "体重 (kg)", _font(12), BLUE, 22 * S, ((top + bottom) / 2) * S, 90)
     _vtext(img, "体脂率 (%)", _font(12), ORANGE, (W - 16) * S,
            ((top + bottom) / 2) * S, -90)
-    d.text((W * S / 2, (bottom + 34) * S), "日期", font=_font(12), fill=SUB,
-           anchor="mm")
+    # 横轴已是日期/时刻，不再额外占一行“日期”标题
 
     # 统计区：近 30 天 / 近 365 天 最高、最低
     def _stat_line(label, pts_all, unit, color):
@@ -294,7 +293,7 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
                anchor="mm")
         stat_y[0] += 22
 
-    stat_y = [bottom + 68]
+    stat_y = [bottom + 58]
     _stat_line("体重", w_all, "kg", BLUE)
     _stat_line("体脂率", f_all, "%", ORANGE)
 
