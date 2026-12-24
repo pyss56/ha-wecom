@@ -19,7 +19,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.components.http import HomeAssistantView
@@ -31,6 +31,7 @@ from .const import (
     DEFAULT_API_BASE_URL, DEFAULT_TO_USER, CALLBACK_PATH,
     EVENT_INBOUND_MESSAGE, EVENT_INBOUND_EVENT,
     SERVICE_SEND_MESSAGE, SERVICE_SEND_TEXT, SERVICE_SEND_MARKDOWN, SERVICE_SEND_IMAGE,
+    SERVICE_PUSH_LATEST,
     EID_MEASURE_TIME,
 )
 from .wecom import WeComClient, WXBizMsgCrypt, build_reply_xml, build_encrypted_reply_xml
@@ -57,6 +58,10 @@ SEND_MARKDOWN_SCHEMA = vol.Schema({
 })
 SEND_IMAGE_SCHEMA = vol.Schema({
     vol.Required("media_id"): cv.string,
+    vol.Optional("to_user"): cv.string,
+})
+PUSH_LATEST_SCHEMA = vol.Schema({
+    vol.Optional("person"): cv.string,
     vol.Optional("to_user"): cv.string,
 })
 
@@ -113,6 +118,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(DOMAIN, SERVICE_SEND_TEXT, _send_text, SEND_TEXT_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_SEND_MARKDOWN, _send_markdown, SEND_MARKDOWN_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_SEND_IMAGE, _send_image, SEND_IMAGE_SCHEMA)
+
+    async def _push_latest(call):
+        return await hub.async_push_latest(
+            person=call.data.get("person"),
+            to_user=call.data.get("to_user"),
+        )
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_PUSH_LATEST, _push_latest,
+        schema=PUSH_LATEST_SCHEMA, supports_response=SupportsResponse.ONLY)
 
     # 监听体脂秤测量事件
     entry.async_on_unload(hass.bus.async_listen(
@@ -199,29 +214,60 @@ class BridgeHub:
             _LOGGER.info("测量 %s %skg 无绑定用户或未识别，跳过", person, m["weight"])
             await self.store.set_last_pushed_id(m["id"])
             return
+        await self._send_trend_push(m, targets)
+        await self.store.set_last_pushed_id(m["id"])
+
+    async def _send_trend_push(self, m, targets):
+        """向 targets（企微 uid 列表）发送趋势图 + 文字摘要。"""
+        person = m.get("person")
         history = await scale.person_history(self.hass, person)
         content = scale.format_push(m, history)
         # 趋势图（体重 + 体脂率）渲染成 PNG，上传一次素材后逐人发送
+        # 画图只取近 30 天，但底部统计需要近 365 天最高/最低，因此多取一份长历史
         media_id = None
         try:
+            history_long = await scale.person_history(self.hass, person, days=365)
             png = await self.hass.async_add_executor_job(
-                chart.render_trend_png, person, history)
+                chart.render_trend_png, person, history_long or history)
             if png:
                 media_id = await self._call(
                     self.client.upload_media, png, "trend.png")
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("趋势图生成/上传失败，仅发送文字: %s", err)
+        results = []
         for uid in targets:
+            item = {"uid": uid, "image_errcode": None, "text_errcode": None}
             if media_id:
                 try:
                     img_res = await self.async_send_image(media_id, to_user=uid)
+                    item["image_errcode"] = img_res.get("errcode")
                     _LOGGER.info("趋势图推送给 %s(%s): errcode=%s",
                                  uid, person, img_res.get("errcode"))
                 except Exception as err:  # noqa: BLE001
+                    item["image_error"] = str(err)
                     _LOGGER.warning("趋势图推送给 %s 失败: %s", uid, err)
             res = await self.async_send_text(content, to_user=uid)
+            item["text_errcode"] = res.get("errcode")
             _LOGGER.info("推送给 %s(%s): errcode=%s", uid, person, res.get("errcode"))
-        await self.store.set_last_pushed_id(m["id"])
+            results.append(item)
+        return {"media_id": media_id, "results": results, "content": content}
+
+    async def async_push_latest(self, person=None, to_user=None):
+        """手动补发最近一次测量（默认按绑定推送）；不改变已推送游标。"""
+        if person:
+            resp = await scale._svc(self.hass, "get_history", {"person": person, "days": 30})
+            rows = resp.get("measurements") or []
+            m = rows[-1] if rows else None
+        else:
+            m = await scale.current_measurement(self.hass)
+        if not m or not m.get("id") or m.get("weight") is None:
+            return {"ok": False, "error": "no measurement"}
+        person = m.get("person")
+        targets = [to_user] if to_user else self.store.get_bindings_for_person(person)
+        if not targets:
+            return {"ok": False, "error": f"no binding for {person}"}
+        res = await self._send_trend_push(m, targets)
+        return {"ok": True, "person": person, "id": m.get("id"), **res}
 
     async def async_handle_inbound(self, msg):
         """处理解密后的入站消息，返回加密回复 XML（或空串）。"""

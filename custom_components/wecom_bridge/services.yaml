@@ -62,3 +62,18 @@ send_image:
     to_user:
       selector:
         text:
+
+push_latest:
+  name: 补发最近一次体脂秤推送
+  description: 重新发送最近一次测量的趋势图与文字摘要（手动测试/补发用）
+  fields:
+    person:
+      name: 称重人
+      description: 留空取库内最新一条测量的归属
+      selector:
+        text:
+    to_user:
+      name: 目标 UserID
+      description: 留空按绑定推送
+      selector:
+        text:

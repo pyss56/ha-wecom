@@ -26,6 +26,7 @@ SERVICE_SEND_MESSAGE = "send_message"
 SERVICE_SEND_TEXT = "send_text"
 SERVICE_SEND_MARKDOWN = "send_markdown"
 SERVICE_SEND_IMAGE = "send_image"
+SERVICE_PUSH_LATEST = "push_latest"
 
 # 存储
 STORE_VERSION = 1
