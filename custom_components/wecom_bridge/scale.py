@@ -166,9 +166,9 @@ def _delta(vals):
     if len(vals) < 2:
         return ""
     d = vals[-1] - vals[-2]
-    if abs(d) < 0.05:
+    if abs(d) < 0.005:
         return "持平"
-    return f"{'↑' if d > 0 else '↓'} {abs(d):.1f} 较上次"
+    return f"{'↑' if d > 0 else '↓'} {abs(d):.2f} 较上次"
 
 
 def format_push(m, history):
@@ -181,18 +181,21 @@ def format_push(m, history):
              f"称重人：{m.get('person') or '未识别'}　时间：{_fmt_time(m.get('id'))}", ""]
     if m.get("weight") is not None:
         d = _delta(wvals)
-        extra = f"　近30天 {min(wvals):.1f}~{max(wvals):.1f} kg（{len(wvals)}次）" if len(wvals) > 1 else ""
-        lines.append(f"体重：{m['weight']:.1f} kg" + (f"（{d}）" if d else "") + extra)
+        extra = f"　近30天 {min(wvals):.2f}~{max(wvals):.2f} kg（{len(wvals)}次）" if len(wvals) > 1 else ""
+        lines.append(f"体重：{m['weight']:.2f} kg" + (f"（{d}）" if d else "") + extra)
         lines.append("")
     if m.get("body_fat") is not None:
         d = _delta(fvals)
-        extra = f"　近30天 {min(fvals):.1f}~{max(fvals):.1f}%" if len(fvals) > 1 else ""
-        lines.append(f"体脂率：{m['body_fat']:.1f}%" + (f"（{d}）" if d else "") + extra)
+        extra = f"　近30天 {min(fvals):.2f}~{max(fvals):.2f}%" if len(fvals) > 1 else ""
+        lines.append(f"体脂率：{m['body_fat']:.2f}%" + (f"（{d}）" if d else "") + extra)
         lines.append("")
     extras = []
     for key, label, unit in [("bmi", "BMI", ""), ("water", "水分率", "%"), ("muscle", "肌肉量", " kg")]:
         if m.get(key) is not None:
-            extras.append(f"{label} {m[key]}{unit}")
+            try:
+                extras.append(f"{label} {float(m[key]):.2f}{unit}")
+            except (TypeError, ValueError):
+                extras.append(f"{label} {m[key]}{unit}")
     if extras:
         lines.append("　".join(extras))
         lines.append("")
