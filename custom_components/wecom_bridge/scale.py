@@ -131,7 +131,7 @@ async def person_history(hass: HomeAssistant, person: str, days: int = 30) -> di
             continue
         try:
             dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone(TZ)
-            tstr = dt.strftime("%Y-%m-%d %H:%M:%S")
+            tstr = dt.strftime("%Y-%m-%d %H:%M:%S.%f")
         except Exception:
             continue
         if m.get("weight") is not None:
@@ -232,7 +232,7 @@ def build_news_articles(m, history, history_long=None, image_url=None):
     区间统计不含本次测量；低于区间最低加 ↓、高于最高加 ↑。
     """
     person = m.get("person") or "未识别"
-    cur_dt = _parse_local(m.get("id")) or _parse_local(m.get("ts"))
+    cur_dt = _parse_local(m.get("ts")) or _parse_local(m.get("id"))
     if cur_dt is None:
         cur_dt = datetime.now(TZ).replace(tzinfo=None)
     long_h = history_long or history or {}
