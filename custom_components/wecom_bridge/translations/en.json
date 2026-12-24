@@ -1,0 +1,33 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "HA Assistant (WeCom)",
+        "description": "Enter your WeCom self-built app credentials. Set callback URL to <your-public-domain>/api/wecom_bridge/callback",
+        "data": {
+          "corp_id": "CorpID",
+          "corp_secret": "CorpSecret",
+          "agent_id": "AgentID",
+          "token": "Callback Token",
+          "encoding_aes_key": "EncodingAESKey",
+          "api_base_url": "API proxy base URL",
+          "to_user": "Default target"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Already configured"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "HA Assistant options",
+        "data": {
+          "api_base_url": "API proxy base URL",
+          "to_user": "Default target"
+        }
+      }
+    }
+  }
+}

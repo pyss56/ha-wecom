@@ -1,0 +1,33 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "HA 助手（企业微信）",
+        "description": "填写企业微信自建应用凭据，回调 URL 设为 <你的公网域名>/api/wecom_bridge/callback",
+        "data": {
+          "corp_id": "CorpID",
+          "corp_secret": "CorpSecret",
+          "agent_id": "AgentID",
+          "token": "回调 Token",
+          "encoding_aes_key": "EncodingAESKey",
+          "api_base_url": "API 代理地址",
+          "to_user": "默认推送目标"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "该应用已配置"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "HA 助手选项",
+        "data": {
+          "api_base_url": "API 代理地址",
+          "to_user": "默认推送目标"
+        }
+      }
+    }
+  }
+}

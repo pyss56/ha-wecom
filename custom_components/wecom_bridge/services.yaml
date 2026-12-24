@@ -1,0 +1,64 @@
+send_message:
+  name: 发送消息
+  description: 通过企业微信「HA 助手」发送一条消息（text / markdown / textcard）
+  fields:
+    message:
+      name: 消息内容
+      required: true
+      selector:
+        text:
+    title:
+      name: 标题（textcard 时作为卡片标题）
+      selector:
+        text:
+    msgtype:
+      name: 消息类型
+      default: text
+      selector:
+        select:
+          options:
+            - text
+            - markdown
+            - textcard
+    to_user:
+      name: 目标 UserID
+      description: 留空用默认目标（@all）；多个用 | 分隔
+      selector:
+        text:
+    url:
+      name: 卡片跳转链接（textcard 时可用）
+      selector:
+        text:
+
+send_text:
+  name: 发送文本
+  fields:
+    message:
+      required: true
+      selector:
+        text:
+    to_user:
+      selector:
+        text:
+
+send_markdown:
+  name: 发送 Markdown（仅企业微信客户端支持）
+  fields:
+    message:
+      required: true
+      selector:
+        text:
+    to_user:
+      selector:
+        text:
+
+send_image:
+  name: 发送图片（需先上传临时素材得到 media_id）
+  fields:
+    media_id:
+      required: true
+      selector:
+        text:
+    to_user:
+      selector:
+        text:
