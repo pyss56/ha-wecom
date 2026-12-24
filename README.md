@@ -11,7 +11,7 @@
 **入站（企微 → HA）**
 - 回调视图 `/api/wecom_bridge/callback`：GET 验签、POST 解密
 - 解密后 fire `wecom_bridge_message` / `wecom_bridge_event` 事件，供任意自动化订阅
-- 内置体脂秤业务指令（绑定 / 解绑 / 改归 / 忽略 / 状态 / 帮助）
+- 内置体脂秤业务指令（绑定 / 解绑 / 改归 / 忽略 / 删除 / 撤销 / 状态 / 帮助）
 
 ## 安装
 

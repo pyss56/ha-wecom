@@ -163,7 +163,7 @@ class BridgeHub:
         return await self._call(self.client.send_image, media_id, to_user=to_user)
 
     async def async_on_state_changed(self, event):
-        """体脂秤最近测量时间变化时，取快照并推送给绑定用户。"""
+        """体脂秤最近测量时间变化时，从 afu_scale 独立库取最新快照并推送给绑定用户。"""
         ev = event.data
         if ev.get("entity_id") != EID_MEASURE_TIME:
             return
@@ -173,24 +173,35 @@ class BridgeHub:
         old = getattr(old_state, "state", None)
         if not new or new == old:
             return
-        # 等同批体重/体脂等实体更新完成
+        # 仅时间向前推进才推送；删除/改归导致时间回退时不重推旧记录
+        if old:
+            try:
+                from datetime import datetime as _dt
+                if _dt.fromisoformat(str(new).replace("Z", "+00:00")) <= \
+                        _dt.fromisoformat(str(old).replace("Z", "+00:00")):
+                    return
+            except Exception:  # noqa: BLE001
+                pass
+        # 等同批体重/体脂等实体更新完成、afu_scale 写库完成
         import asyncio
         await asyncio.sleep(0.6)
-        m = scale.current_measurement(self.hass)
-        if m["id"] != new or m["weight"] is None:
+        m = await scale.current_measurement(self.hass)
+        if not m or not m.get("id") or m.get("weight") is None:
             return
-        if not await self.store.save_measurement(
-                m["id"], m["person"], m["weight"], m["body_fat"], m["bmi"]):
+        if m["id"] == self.store.last_pushed_id():
             return
-        targets = self.store.get_bindings_for_person(m["person"])
+        person = m.get("person")
+        targets = self.store.get_bindings_for_person(person) if person else []
         if not targets:
-            _LOGGER.info("测量 %s %skg 无绑定用户，跳过", m["person"], m["weight"])
+            _LOGGER.info("测量 %s %skg 无绑定用户或未识别，跳过", person, m["weight"])
+            await self.store.set_last_pushed_id(m["id"])
             return
-        history = await scale.person_history(self.hass, m["person"])
+        history = await scale.person_history(self.hass, person)
         content = scale.format_push(m, history)
         for uid in targets:
             res = await self.async_send_text(content, to_user=uid)
-            _LOGGER.info("推送给 %s(%s): errcode=%s", uid, m["person"], res.get("errcode"))
+            _LOGGER.info("推送给 %s(%s): errcode=%s", uid, person, res.get("errcode"))
+        await self.store.set_last_pushed_id(m["id"])
 
     async def async_handle_inbound(self, msg):
         """处理解密后的入站消息，返回加密回复 XML（或空串）。"""
@@ -212,7 +223,7 @@ class BridgeHub:
             self.hass.bus.async_fire(EVENT_INBOUND_MESSAGE, {
                 "from_user": from_user, "content": content, "raw": msg,
             })
-            reply = await scale.handle_command(self.store, content, from_user)
+            reply = await scale.handle_command(self.hass, self.store, content, from_user)
             if reply:
                 reply_xml = build_reply_xml(from_user, to_user, reply, nonce, create_time)
                 encrypt = await self.hass.async_add_executor_job(self.crypt.encrypt, reply_xml)

@@ -2,27 +2,27 @@
 # -*- coding: utf-8 -*-
 """体脂秤业务（迁入 HA 原生）：绑定 / 异议 / 趋势推送。
 
-- 用 Home Assistant Store 持久化，替代原独立 SQLite；
-- 用 recorder.history.get_significant_states 读取近 30 天历史，替代 HA REST 轮询；
+- 测量真值与归属在 afu_scale 的独立 SQLite 库（afu_scale.db）；
+- 本模块通过 afu_scale.* 服务读写测量与归属，只负责企微绑定与推送文案；
+- Store 仅保存 bindings（企微 uid→人）、persons（称重人名单）与 objections（操作留痕）；
 - 趋势文本为纯文本 + Unicode 方块走势条，微信 / 企业微信均可显示。
 """
 import logging
 import re
 from datetime import datetime, timedelta, timezone
 
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
-from homeassistant.components.recorder import history as rec_history
 
 from .const import (
     STORE_KEY, STORE_VERSION, STORE_KEY_PERSONS,
-    EID_MEASURE_TIME, EID_LAST_PERSON, EID_WEIGHT, EID_BODY_FAT, EID_BMI,
-    EID_WATER, EID_MUSCLE, EID_IMPEDANCE,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 TZ = timezone(timedelta(hours=8))
 BLOCKS = "▁▂▃▄▅▆▇█"
+DOMAIN_SCALE = "afu_scale"
 
 
 def help_text(persons):
@@ -34,16 +34,18 @@ def help_text(persons):
         "• 解绑 —— 解除绑定\n"
         "• 改归 XXX —— 最近一条测量归属有误，更正为 XXX\n"
         "• 忽略 —— 最近一条测量不计入统计\n"
+        "• 删除 —— 删除最近一条测量（含体脂率等指标，不可撤销）\n"
+        "• 撤销 —— 撤销最近一次改归/忽略\n"
         "• 状态 —— 查看绑定与最近一次测量\n"
         "• 帮助 —— 显示本说明"
     )
 
 
-EMPTY_DATA = {"bindings": {}, "measurements": [], "objections": [], STORE_KEY_PERSONS: []}
+EMPTY_DATA = {"bindings": {}, "objections": [], STORE_KEY_PERSONS: [], "last_pushed_id": None}
 
 
 class ScaleStore:
-    """体脂秤业务数据存储（HA Store）。"""
+    """企微侧绑定与留痕存储（HA Store）。测量真值不在此，而在 afu_scale.db。"""
 
     def __init__(self, hass):
         self._store = Store(hass, STORE_VERSION, STORE_KEY)
@@ -54,9 +56,9 @@ class ScaleStore:
         if isinstance(loaded, dict):
             self.data = {
                 "bindings": loaded.get("bindings", {}),
-                "measurements": loaded.get("measurements", []),
                 "objections": loaded.get("objections", []),
                 STORE_KEY_PERSONS: loaded.get(STORE_KEY_PERSONS, []),
+                "last_pushed_id": loaded.get("last_pushed_id"),
             }
         return self.data
 
@@ -81,106 +83,63 @@ class ScaleStore:
         self.data["bindings"].pop(uid, None)
         await self.async_save()
 
-    # ---- 测量 ----
-    def latest_measurement(self):
-        ms = self.data["measurements"]
-        return ms[-1] if ms else None
+    def last_pushed_id(self):
+        return self.data.get("last_pushed_id")
 
-    async def save_measurement(self, meas_id, person, weight, body_fat, bmi):
-        """去重保存；返回 True 表示新测量。"""
-        if any(m.get("id") == meas_id for m in self.data["measurements"]):
-            return False
-        self.data["measurements"].append({
-            "id": meas_id, "person": person, "weight": weight,
-            "body_fat": body_fat, "bmi": bmi, "status": "pending",
-        })
-        self.data["measurements"] = self.data["measurements"][-200:]
+    async def set_last_pushed_id(self, meas_id):
+        self.data["last_pushed_id"] = meas_id
         await self.async_save()
-        return True
-
-    async def update_measurement(self, meas_id, **fields):
-        for m in self.data["measurements"]:
-            if m.get("id") == meas_id:
-                m.update(fields)
-                await self.async_save()
-                return True
-        return False
 
     async def add_objection(self, meas_id, uid, action, detail):
         self.data["objections"].append({
             "id": meas_id, "uid": uid, "action": action, "detail": detail,
             "ts": datetime.now(TZ).isoformat(),
         })
+        self.data["objections"] = self.data["objections"][-200:]
         await self.async_save()
 
 
-def _num(hass, eid):
-    st = hass.states.get(eid)
-    if st is None:
-        return None
+async def _svc(hass: HomeAssistant, service: str, data: dict | None = None) -> dict:
+    """调用 afu_scale 服务并取返回值。"""
+    if not hass.services.has_service(DOMAIN_SCALE, service):
+        _LOGGER.warning("afu_scale.%s 服务不可用", service)
+        return {}
     try:
-        return round(float(st.state), 2)
-    except (TypeError, ValueError):
-        return None
-
-
-def current_measurement(hass):
-    st = hass.states.get(EID_MEASURE_TIME)
-    return {
-        "id": st.state if st else None,
-        "person": hass.states.get(EID_LAST_PERSON).state
-                  if hass.states.get(EID_LAST_PERSON) else "未知",
-        "weight": _num(hass, EID_WEIGHT),
-        "body_fat": _num(hass, EID_BODY_FAT),
-        "bmi": _num(hass, EID_BMI),
-        "water": _num(hass, EID_WATER),
-        "muscle": _num(hass, EID_MUSCLE),
-        "impedance": _num(hass, EID_IMPEDANCE),
-    }
-
-
-async def person_history(hass, person, days=30):
-    """从 recorder 读取某人近 days 天体重/体脂率历史点（HA 2026.12 兼容）。"""
-    if not person or not re.fullmatch(r"[A-Za-z0-9_-]+", str(person)):
-        return {"weight": [], "body_fat": []}
-    p = person.lower()
-    eid_w = f"sensor.afu_ti_zhi_cheng_{p}_afu_{p}_ti_zhong"
-    eid_f = f"sensor.afu_ti_zhi_cheng_{p}_afu_{p}_ti_zhi_lu"
-    now = datetime.now(timezone.utc)
-    start = now - timedelta(days=days)
-    out = {"weight": [], "body_fat": []}
-    key_map = {eid_w: "weight", eid_f: "body_fat"}
-
-    def _fetch():
-        # recorder 同步访问 DB，须在 executor 中执行，避免阻塞事件循环
-        return rec_history.get_significant_states(
-            hass, start, now,
-            entity_ids=list(key_map),
-            include_start_time_state=False,
-            significant_changes_only=False,
-            no_attributes=True,
+        resp = await hass.services.async_call(
+            DOMAIN_SCALE, service, data or {}, blocking=True, return_response=True
         )
+        return resp or {}
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("调用 afu_scale.%s 失败: %s", service, err)
+        return {}
 
-    try:
-        by_entity = await hass.async_add_executor_job(_fetch)
-        for eid, key in key_map.items():
-            last_val = None
-            for s in by_entity.get(eid, []):
-                state = s.state if hasattr(s, "state") else (s.get("state") if isinstance(s, dict) else None)
-                try:
-                    val = round(float(state), 2)
-                except (TypeError, ValueError):
-                    continue
-                if val == last_val:
-                    continue
-                last_val = val
-                lc = getattr(s, "last_changed", None) or (
-                    s.get("last_changed") if isinstance(s, dict) else None) or now
-                ts = lc.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
-                out[key].append((ts, val))
-    except Exception as err:
-        _LOGGER.warning("读取 %s 历史失败: %s", person, err)
-    return out
+
+async def current_measurement(hass: HomeAssistant) -> dict:
+    """从 afu_scale 独立库取最新一条测量快照。"""
+    resp = await _svc(hass, "get_latest")
+    return resp.get("measurement") or {}
+
+
+async def person_history(hass: HomeAssistant, person: str, days: int = 30) -> dict:
+    """从 afu_scale 独立库取某人近 days 天体重/体脂率快照序列。"""
+    if not person:
+        return {"weight": [], "body_fat": []}
+    resp = await _svc(hass, "get_history", {"person": person, "days": days})
+    weight, body_fat = [], []
+    for m in resp.get("measurements", []):
+        ts = m.get("ts")
+        if not ts:
+            continue
+        try:
+            dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone(TZ)
+            tstr = dt.strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            continue
+        if m.get("weight") is not None:
+            weight.append((tstr, round(float(m["weight"]), 2)))
+        if m.get("body_fat") is not None:
+            body_fat.append((tstr, round(float(m["body_fat"]), 2)))
+    return {"weight": weight, "body_fat": body_fat}
 
 
 def _fmt_time(iso_str):
@@ -234,7 +193,7 @@ def format_push(m, history):
     wvals = [v for _, v in w]
     fvals = [v for _, v in f]
     lines = ["⚖️ 体脂秤新测量",
-             f"称重人：{m['person']}　时间：{_fmt_time(m['id'])}", ""]
+             f"称重人：{m.get('person') or '未识别'}　时间：{_fmt_time(m.get('id'))}", ""]
     if m.get("weight") is not None:
         d = _delta(wvals)
         lines.append(f"体重：{m['weight']:.1f} kg" + (f"（{d}）" if d else ""))
@@ -256,7 +215,7 @@ def format_push(m, history):
     if extras:
         lines.append("　".join(extras))
         lines.append("")
-    lines.append("如归属有误，回复「改归 XXX」或「忽略」，「帮助」查看指令")
+    lines.append("如归属有误，回复「改归 XXX」或「忽略」；回复「删除」可删除本次记录，「撤销」可回退，「帮助」查看指令")
     return "\n".join(lines)
 
 
@@ -267,7 +226,7 @@ def _match_person(raw, persons):
     return None
 
 
-async def handle_command(store, content, uid):
+async def handle_command(hass: HomeAssistant, store: ScaleStore, content, uid):
     """处理入站文本指令，返回回复文本（空串表示不处理，交给自动化）。"""
     persons = store.get_persons()
     text = (content or "").strip()
@@ -291,31 +250,57 @@ async def handle_command(store, content, uid):
         person = _match_person(m.group(1), persons)
         if not person:
             return f"❌ 未知称重人，可选：{'/'.join(persons) if persons else '（未配置）'}"
-        latest = store.latest_measurement()
-        if not latest:
+        latest = await current_measurement(hass)
+        if not latest or not latest.get("id"):
             return "⚠️ 暂无可更正的测量记录"
-        await store.update_measurement(latest["id"], status="reassigned", reported_person=person)
-        await store.add_objection(latest["id"], uid, "改归", f"{latest['person']} → {person}")
-        return (f"✅ 已记录异议：{latest['weight']}kg 那次测量更正归 {person}"
-                "（原始记录保留，仅作更正标注）")
+        res = await _svc(hass, "reassign", {"meas_id": latest["id"], "person": person})
+        if not res.get("ok"):
+            return "⚠️ 改归失败，请稍后重试"
+        await store.add_objection(latest["id"], uid, "改归",
+                                  f"{latest.get('person')} → {person}")
+        return (f"✅ 已更正：{latest.get('weight')}kg 那次测量归 {person}"
+                "（已重算该次指标与归属，回复「撤销」可回退）")
 
     if text in ("忽略", "不计入"):
-        latest = store.latest_measurement()
-        if not latest:
+        latest = await current_measurement(hass)
+        if not latest or not latest.get("id"):
             return "⚠️ 暂无可忽略的测量记录"
-        if latest["status"] == "ignored":
+        if latest.get("status") == "ignored":
             return "ℹ️ 最近一次测量已标记为忽略"
-        await store.update_measurement(latest["id"], status="ignored")
+        res = await _svc(hass, "ignore", {"meas_id": latest["id"]})
+        if not res.get("ok"):
+            return "⚠️ 忽略失败，请稍后重试"
         await store.add_objection(latest["id"], uid, "忽略",
-                                  f"原归属 {latest['person']}, {latest['weight']}kg")
-        return f"✅ 已忽略最近一次测量（{latest['weight']}kg，原归属 {latest['person']}）"
+                                  f"原归属 {latest.get('person')}, {latest.get('weight')}kg")
+        return f"✅ 已忽略最近一次测量（{latest.get('weight')}kg，原归属 {latest.get('person')}）"
+
+    if text in ("删除", "删除记录"):
+        latest = await current_measurement(hass)
+        if not latest or not latest.get("id"):
+            return "⚠️ 暂无可删除的测量记录"
+        res = await _svc(hass, "delete", {"meas_id": latest["id"]})
+        if not res.get("ok"):
+            return "⚠️ 删除失败，请稍后重试"
+        await store.add_objection(latest["id"], uid, "删除", "删除最近一条测量")
+        # 删除后最新记录回退到上一条，同步去重游标避免旧记录被重新推送
+        nxt = await current_measurement(hass)
+        await store.set_last_pushed_id(nxt.get("id") if nxt else None)
+        return (f"🗑️ 已删除最近一次测量（{latest.get('weight')}kg，"
+                f"原归属 {latest.get('person') or '未识别'}，含体脂率等指标，不可撤销）")
+
+    if text in ("撤销", "撤回", "undo"):
+        res = await _svc(hass, "undo")
+        if not res.get("ok"):
+            return "ℹ️ 暂无可撤销的归属变更"
+        row = res.get("measurement") or {}
+        return f"✅ 已撤销，最近一次测量恢复为 {row.get('person') or '未识别'} {row.get('weight')}kg"
 
     if text in ("状态", "查询"):
         binding = store.get_binding(uid)
         bstr = f"已绑定 {binding}" if binding else "未绑定"
-        latest = store.latest_measurement()
-        lstr = (f"最近测量：{latest['person']} {latest['weight']}kg "
-                f"体脂 {latest['body_fat']}%（{latest['status']}）") if latest else "暂无测量记录"
+        latest = await current_measurement(hass)
+        lstr = (f"最近测量：{latest.get('person') or '未识别'} {latest.get('weight')}kg "
+                f"体脂 {latest.get('body_fat')}%（{latest.get('status')}）") if latest else "暂无测量记录"
         return f"📋 {bstr}\n{lstr}"
 
     if text in ("帮助", "?", "？", "help"):
