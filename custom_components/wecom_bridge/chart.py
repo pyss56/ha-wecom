@@ -237,7 +237,7 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
             return (bottom - (v - lo) / (hi - lo) * ph) * S
         for v in _frange(lo, hi, step):
             y = y_w(v)
-            d.text(((left - 10) * S, y), f"{v:.1f}", font=_font(11),
+            d.text(((left - 10) * S, y), f"{v:.2f}", font=_font(11),
                    fill=BLUE, anchor="rm")
         xy = [(x_of(dt), y_w(v)) for dt, v in wpts]
         if len(xy) >= 2:
@@ -248,7 +248,7 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
                       outline=BLUE, width=int(2.2 * S))
         # 最新值标签
         lx, ly = xy[-1]
-        lab = f"{wpts[-1][1]:.1f} kg"
+        lab = f"{wpts[-1][1]:.2f} kg"
         d.text((lx + 10 * S, ly - 14 * S), lab, font=_font(13, bold=True),
                fill=BLUE, anchor="la")
 
@@ -259,7 +259,7 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
             return (bottom - (v - lo) / (hi - lo) * ph) * S
         for v in _frange(lo, hi, step):
             y = y_f(v)
-            d.text(((right + 8) * S, y), f"{v:.1f}", font=_font(11),
+            d.text(((right + 8) * S, y), f"{v:.2f}", font=_font(11),
                    fill=ORANGE, anchor="lm")
         xy = [(x_of(dt), y_f(v)) for dt, v in fpts]
         _dashed_polyline(d, xy, ORANGE, int(2.2 * S), dash=9.0, gap=6.0)
@@ -286,7 +286,7 @@ def render_trend_png(person: str, history: dict) -> bytes | None:
         def _fmt(vals):
             if not vals:
                 return "—"
-            return f"最高 {max(vals):.1f} / 最低 {min(vals):.1f}"
+            return f"最高 {max(vals):.2f} / 最低 {min(vals):.2f}"
 
         text = (f"{label}　近30天 {_fmt(v30)} {unit}　｜　"
                 f"近365天 {_fmt(v365)} {unit}")
