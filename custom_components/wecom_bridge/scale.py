@@ -172,34 +172,36 @@ def _delta(vals):
 
 
 def format_push(m, history):
-    """纯文本趋势推送（微信 / 企业微信均可显示）"""
+    """精简推送文案（微信 / 企业微信均可显示），趋势图另发图片消息。"""
     w = _series(history, "weight")
     f = _series(history, "body_fat")
     wvals = [v for _, v in w]
     fvals = [v for _, v in f]
-    lines = ["⚖️ 体脂秤新测量",
-             f"称重人：{m.get('person') or '未识别'}　时间：{_fmt_time(m.get('id'))}", ""]
+    ts = _fmt_time(m.get('id'))
+    # 时间只保留 月-日 时:分，标题行更短
+    if len(ts) >= 16:
+        ts = ts[5:]
+    lines = [f"⚖️ 体脂秤 · {m.get('person') or '未识别'}　{ts}"]
+    # 体重 + 体脂率合并一行
+    parts = []
     if m.get("weight") is not None:
         d = _delta(wvals)
-        extra = f"　近30天 {min(wvals):.2f}~{max(wvals):.2f} kg（{len(wvals)}次）" if len(wvals) > 1 else ""
-        lines.append(f"体重：{m['weight']:.2f} kg" + (f"（{d}）" if d else "") + extra)
-        lines.append("")
+        parts.append(f"体重 {m['weight']:.2f} kg" + (f"（{d}）" if d else ""))
     if m.get("body_fat") is not None:
         d = _delta(fvals)
-        extra = f"　近30天 {min(fvals):.2f}~{max(fvals):.2f}%" if len(fvals) > 1 else ""
-        lines.append(f"体脂率：{m['body_fat']:.2f}%" + (f"（{d}）" if d else "") + extra)
-        lines.append("")
+        parts.append(f"体脂率 {m['body_fat']:.2f}%" + (f"（{d}）" if d else ""))
+    if parts:
+        lines.append("　".join(parts))
     extras = []
-    for key, label, unit in [("bmi", "BMI", ""), ("water", "水分率", "%"), ("muscle", "肌肉量", " kg")]:
+    for key, label, unit in [("bmi", "BMI", ""), ("water", "水分", "%"), ("muscle", "肌肉", " kg")]:
         if m.get(key) is not None:
             try:
                 extras.append(f"{label} {float(m[key]):.2f}{unit}")
             except (TypeError, ValueError):
                 extras.append(f"{label} {m[key]}{unit}")
     if extras:
-        lines.append("　".join(extras))
-        lines.append("")
-    lines.append("如归属有误，回复「改归 XXX」或「忽略」；回复「删除」可删除本次记录，「撤销」可回退，「帮助」查看指令")
+        lines.append(" · ".join(extras))
+    lines.append("归属有误回复「改归 XXX」或「忽略」")
     return "\n".join(lines)
 
 
