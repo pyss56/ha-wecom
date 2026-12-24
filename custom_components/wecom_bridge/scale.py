@@ -5,7 +5,7 @@
 - 测量真值与归属在 afu_scale 的独立 SQLite 库（afu_scale.db）；
 - 本模块通过 afu_scale.* 服务读写测量与归属，只负责企微绑定与推送文案；
 - Store 仅保存 bindings（企微 uid→人）、persons（称重人名单）与 objections（操作留痕）；
-- 趋势文本为纯文本 + Unicode 方块走势条，微信 / 企业微信均可显示。
+- 推送文案为纯文本，趋势图由 chart.py 渲染为 PNG 通过图片消息发送。
 """
 import logging
 import re
@@ -21,7 +21,6 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 TZ = timezone(timedelta(hours=8))
-BLOCKS = "▁▂▃▄▅▆▇█"
 DOMAIN_SCALE = "afu_scale"
 
 
@@ -163,20 +162,6 @@ def _series(history, key):
     return out
 
 
-def _sparkline(values, width=14):
-    if not values:
-        return ""
-    if len(values) > width:
-        idxs = [round(i * (len(values) - 1) / (width - 1)) for i in range(width)]
-        vals = [values[i] for i in dict.fromkeys(idxs)]
-    else:
-        vals = values
-    lo, hi = min(vals), max(vals)
-    if hi - lo < 1e-6:
-        return BLOCKS[3] * len(vals)
-    return "".join(BLOCKS[min(7, int((v - lo) / (hi - lo) * 7.999))] for v in vals)
-
-
 def _delta(vals):
     if len(vals) < 2:
         return ""
@@ -196,17 +181,13 @@ def format_push(m, history):
              f"称重人：{m.get('person') or '未识别'}　时间：{_fmt_time(m.get('id'))}", ""]
     if m.get("weight") is not None:
         d = _delta(wvals)
-        lines.append(f"体重：{m['weight']:.1f} kg" + (f"（{d}）" if d else ""))
-        spark = _sparkline(wvals)
-        if spark and wvals:
-            lines.append(f"近30天走势：{spark}　{min(wvals):.1f}~{max(wvals):.1f} kg（{len(wvals)}次）")
+        extra = f"　近30天 {min(wvals):.1f}~{max(wvals):.1f} kg（{len(wvals)}次）" if len(wvals) > 1 else ""
+        lines.append(f"体重：{m['weight']:.1f} kg" + (f"（{d}）" if d else "") + extra)
         lines.append("")
     if m.get("body_fat") is not None:
         d = _delta(fvals)
-        lines.append(f"体脂率：{m['body_fat']:.1f}%" + (f"（{d}）" if d else ""))
-        spark = _sparkline(fvals)
-        if spark and fvals:
-            lines.append(f"近30天走势：{spark}　{min(fvals):.1f}~{max(fvals):.1f}%")
+        extra = f"　近30天 {min(fvals):.1f}~{max(fvals):.1f}%" if len(fvals) > 1 else ""
+        lines.append(f"体脂率：{m['body_fat']:.1f}%" + (f"（{d}）" if d else "") + extra)
         lines.append("")
     extras = []
     for key, label, unit in [("bmi", "BMI", ""), ("water", "水分率", "%"), ("muscle", "肌肉量", " kg")]:

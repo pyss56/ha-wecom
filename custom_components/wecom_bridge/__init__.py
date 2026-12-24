@@ -12,7 +12,7 @@
       * 其它消息 fire wecom_bridge_message 事件，供任意自动化订阅
       * 事件消息 fire wecom_bridge_event 事件
 
-体脂秤测量推送（迁入 HA 原生）：监听最近测量时间变化，按绑定推送纯文本趋势。
+体脂秤测量推送（迁入 HA 原生）：监听最近测量时间变化，按绑定推送趋势图（PNG）+ 文字摘要。
 """
 import logging
 import time
@@ -34,7 +34,7 @@ from .const import (
     EID_MEASURE_TIME,
 )
 from .wecom import WeComClient, WXBizMsgCrypt, build_reply_xml, build_encrypted_reply_xml
-from . import scale
+from . import chart, scale
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -201,7 +201,24 @@ class BridgeHub:
             return
         history = await scale.person_history(self.hass, person)
         content = scale.format_push(m, history)
+        # 趋势图（体重 + 体脂率）渲染成 PNG，上传一次素材后逐人发送
+        media_id = None
+        try:
+            png = await self.hass.async_add_executor_job(
+                chart.render_trend_png, person, history)
+            if png:
+                media_id = await self._call(
+                    self.client.upload_media, png, "trend.png")
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("趋势图生成/上传失败，仅发送文字: %s", err)
         for uid in targets:
+            if media_id:
+                try:
+                    img_res = await self.async_send_image(media_id, to_user=uid)
+                    _LOGGER.info("趋势图推送给 %s(%s): errcode=%s",
+                                 uid, person, img_res.get("errcode"))
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.warning("趋势图推送给 %s 失败: %s", uid, err)
             res = await self.async_send_text(content, to_user=uid)
             _LOGGER.info("推送给 %s(%s): errcode=%s", uid, person, res.get("errcode"))
         await self.store.set_last_pushed_id(m["id"])
