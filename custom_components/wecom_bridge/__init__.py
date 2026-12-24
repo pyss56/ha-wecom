@@ -173,22 +173,25 @@ class BridgeHub:
         old = getattr(old_state, "state", None)
         if not new or new == old:
             return
-        # 仅时间向前推进才推送；删除/改归导致时间回退时不重推旧记录
-        if old:
-            try:
-                from datetime import datetime as _dt
-                if _dt.fromisoformat(str(new).replace("Z", "+00:00")) <= \
-                        _dt.fromisoformat(str(old).replace("Z", "+00:00")):
-                    return
-            except Exception:  # noqa: BLE001
-                pass
         # 等同批体重/体脂等实体更新完成、afu_scale 写库完成
         import asyncio
         await asyncio.sleep(0.6)
         m = await scale.current_measurement(self.hass)
         if not m or not m.get("id") or m.get("weight") is None:
             return
-        if m["id"] == self.store.last_pushed_id():
+        mid = m["id"]
+        if mid == self.store.last_pushed_id():
+            return
+        # 仅当测量时间晚于上次已推送记录才推；避免删除/改归导致回退时重推旧记录。
+        # 以库内记录时间为准，不信任实体旧值（可能残留异常时间戳）。
+        def _parse_iso(v):
+            try:
+                from datetime import datetime as _dt
+                return _dt.fromisoformat(str(v).replace("Z", "+00:00"))
+            except Exception:  # noqa: BLE001
+                return None
+        last_dt, mid_dt = _parse_iso(self.store.last_pushed_id()), _parse_iso(mid)
+        if last_dt is not None and mid_dt is not None and mid_dt <= last_dt:
             return
         person = m.get("person")
         targets = self.store.get_bindings_for_person(person) if person else []
