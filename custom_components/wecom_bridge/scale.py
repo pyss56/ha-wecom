@@ -171,7 +171,18 @@ def _delta(vals):
     return f"{'↑' if d > 0 else '↓'} {abs(d):.2f} 较上次"
 
 
-def format_push(m, history):
+def _range_pair(series, cutoff30, cutoff365):
+    """返回 (近30天区间, 近365天区间)，格式 最低~最高，无数据返回 —。"""
+    def _fmt(vals):
+        if not vals:
+            return "—"
+        return f"{min(vals):.2f}~{max(vals):.2f}"
+    v30 = [v for dt, v in series if dt >= cutoff30]
+    v365 = [v for dt, v in series if dt >= cutoff365]
+    return _fmt(v30), _fmt(v365)
+
+
+def format_push(m, history, history_long=None):
     """精简推送文案（微信 / 企业微信均可显示），趋势图另发图片消息。"""
     w = _series(history, "weight")
     f = _series(history, "body_fat")
@@ -201,6 +212,23 @@ def format_push(m, history):
                 extras.append(f"{label} {m[key]}{unit}")
     if extras:
         lines.append(" · ".join(extras))
+    # 30 天 / 365 天区间（最低~最高），与趋势图底部统计一致
+    wl = _series(history_long, "weight") if history_long else w
+    fl = _series(history_long, "body_fat") if history_long else f
+    all_dt = [dt for dt, _ in wl + fl]
+    if all_dt:
+        anchor = max(all_dt)
+        c30 = anchor - timedelta(days=30)
+        c365 = anchor - timedelta(days=365)
+        w30, w365 = _range_pair(wl, c30, c365)
+        f30, f365 = _range_pair(fl, c30, c365)
+        rng = []
+        if wl:
+            rng.append(f"体重 {w30} / {w365} kg")
+        if fl:
+            rng.append(f"体脂 {f30} / {f365}%")
+        if rng:
+            lines.append("30/365天区间 " + " · ".join(rng))
     lines.append("归属有误回复「改归 XXX」或「忽略」")
     return "\n".join(lines)
 

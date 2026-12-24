@@ -221,12 +221,16 @@ class BridgeHub:
         """向 targets（企微 uid 列表）发送趋势图 + 文字摘要。"""
         person = m.get("person")
         history = await scale.person_history(self.hass, person)
-        content = scale.format_push(m, history)
-        # 趋势图（体重 + 体脂率）渲染成 PNG，上传一次素材后逐人发送
-        # 画图只取近 30 天，但底部统计需要近 365 天最高/最低，因此多取一份长历史
-        media_id = None
+        # 画图只取近 30 天，但底部统计与文案区间需要近 365 天数据，因此多取一份长历史
+        history_long = None
         try:
             history_long = await scale.person_history(self.hass, person, days=365)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("获取 365 天历史失败，仅用 30 天: %s", err)
+        content = scale.format_push(m, history, history_long)
+        # 趋势图（体重 + 体脂率）渲染成 PNG，上传一次素材后逐人发送
+        media_id = None
+        try:
             png = await self.hass.async_add_executor_job(
                 chart.render_trend_png, person, history_long or history)
             if png:
