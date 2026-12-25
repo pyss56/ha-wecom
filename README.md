@@ -7,6 +7,7 @@
 **出站（HA → 企微）**
 - 通知实体 `notify.<应用名>`，任何自动化可调用
 - 服务 `wecom_bridge.send_message` / `send_text` / `send_markdown` / `send_image`
+- 服务 `wecom_bridge.get_bindings` / `set_bindings`（读取/整体替换企微用户与体脂秤成员的绑定关系，供面板配置同步）
 
 **入站（企微 → HA）**
 - 回调视图 `/api/wecom_bridge/callback`：GET 验签、POST 解密

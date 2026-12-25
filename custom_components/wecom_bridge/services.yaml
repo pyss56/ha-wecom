@@ -77,3 +77,24 @@ push_latest:
       description: 留空按绑定推送
       selector:
         text:
+
+get_bindings:
+  name: 查询企业微信绑定
+  description: 返回当前企微 UserID 与称重人成员的绑定关系（供页面配置读取）
+  fields: {}
+
+set_bindings:
+  name: 保存企业微信绑定
+  description: 整体替换企微 UserID 与称重人成员的绑定关系（供页面配置保存）
+  fields:
+    bindings:
+      name: 绑定关系
+      description: 对象，键为企微 UserID，值为成员姓名
+      required: true
+      selector:
+        object:
+    persons:
+      name: 成员名单
+      description: 可选，同步称重人名单（用于企微侧绑定/改归指令识别）
+      selector:
+        object:

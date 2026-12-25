@@ -31,8 +31,8 @@ from .const import (
     DEFAULT_API_BASE_URL, DEFAULT_TO_USER, CALLBACK_PATH,
     EVENT_INBOUND_MESSAGE, EVENT_INBOUND_EVENT,
     SERVICE_SEND_MESSAGE, SERVICE_SEND_TEXT, SERVICE_SEND_MARKDOWN, SERVICE_SEND_IMAGE,
-    SERVICE_PUSH_LATEST,
-    EID_MEASURE_TIME,
+    SERVICE_PUSH_LATEST, SERVICE_GET_BINDINGS, SERVICE_SET_BINDINGS,
+    EID_MEASURE_TIME, STORE_KEY_PERSONS,
 )
 from .wecom import WeComClient, WXBizMsgCrypt, build_reply_xml, build_encrypted_reply_xml
 from . import chart, scale
@@ -63,6 +63,11 @@ SEND_IMAGE_SCHEMA = vol.Schema({
 PUSH_LATEST_SCHEMA = vol.Schema({
     vol.Optional("person"): cv.string,
     vol.Optional("to_user"): cv.string,
+})
+GET_BINDINGS_SCHEMA = vol.Schema({})
+SET_BINDINGS_SCHEMA = vol.Schema({
+    vol.Required("bindings"): dict,
+    vol.Optional("persons"): list,
 })
 
 
@@ -128,6 +133,40 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(
         DOMAIN, SERVICE_PUSH_LATEST, _push_latest,
         schema=PUSH_LATEST_SCHEMA, supports_response=SupportsResponse.ONLY)
+
+    async def _get_bindings(call):
+        return {
+            "ok": True,
+            "bindings": dict(hub.store.data.get("bindings", {})),
+            "persons": list(hub.store.get_persons()),
+        }
+
+    async def _set_bindings(call):
+        bindings = call.data.get("bindings") or {}
+        if not isinstance(bindings, dict):
+            return {"ok": False, "error": "bindings 必须是对象"}
+        cleaned: dict[str, str] = {}
+        for uid, person in bindings.items():
+            u = str(uid).strip()
+            p = str(person or "").strip()
+            if u and p:
+                cleaned[u] = p
+        hub.store.data["bindings"] = cleaned
+        persons = call.data.get("persons")
+        if isinstance(persons, list):
+            hub.store.data[STORE_KEY_PERSONS] = [
+                str(x).strip() for x in persons if str(x).strip()
+            ]
+        await hub.store.async_save()
+        return {"ok": True, "bindings": cleaned,
+                "persons": list(hub.store.get_persons())}
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_GET_BINDINGS, _get_bindings,
+        schema=GET_BINDINGS_SCHEMA, supports_response=SupportsResponse.ONLY)
+    hass.services.async_register(
+        DOMAIN, SERVICE_SET_BINDINGS, _set_bindings,
+        schema=SET_BINDINGS_SCHEMA, supports_response=SupportsResponse.ONLY)
 
     # 监听体脂秤测量事件
     entry.async_on_unload(hass.bus.async_listen(
