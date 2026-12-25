@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""HA 助手（WeCom Bridge）：企业微信自建应用与 Home Assistant 的双向通道。
+"""HA 助手（WeCom Bridge）：企业微信自建应用与 Home Assistant 的通用双向通道。
 
 出站（HA → 企微）：
   - notify.wecom_bridge 通知平台，任何自动化可调用
-  - wecom_bridge.send_message / send_text / send_markdown / send_image 服务
+  - wecom_bridge.send_message / send_text / send_markdown / send_image / send_news
+  - wecom_bridge.upload_image（上传图片返回可外链 URL）
 
 入站（企微 → HA）：
   - /api/wecom_bridge/callback 回调视图，验签解密后：
-      * 体脂秤业务指令（绑定/异议/状态）由内置 ScaleStore 处理并加密回复
-      * 其它消息 fire wecom_bridge_message 事件，供任意自动化订阅
-      * 事件消息 fire wecom_bridge_event 事件
+      * fire wecom_bridge_message / wecom_bridge_event 事件，供任意自动化订阅
+      * 若安装 afu_scale 则调用其 handle_wecom_command 服务获取被动回复文本（可选契约）
 
-体脂秤测量推送（迁入 HA 原生）：监听最近测量时间变化，按绑定推送趋势图（PNG）+ 文字摘要。
+本集成不含任何体脂秤业务，凭据/绑定/推送文案均在业务集成内。
 """
+import base64
 import logging
 import time
 import xml.etree.ElementTree as ET
@@ -21,7 +22,6 @@ import xml.etree.ElementTree as ET
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.components.http import HomeAssistantView
 import voluptuous as vol
 
@@ -30,12 +30,10 @@ from .const import (
     CONF_ENCODING_AES_KEY, CONF_API_BASE_URL, CONF_TO_USER,
     DEFAULT_API_BASE_URL, DEFAULT_TO_USER, CALLBACK_PATH,
     EVENT_INBOUND_MESSAGE, EVENT_INBOUND_EVENT,
-    SERVICE_SEND_MESSAGE, SERVICE_SEND_TEXT, SERVICE_SEND_MARKDOWN, SERVICE_SEND_IMAGE,
-    SERVICE_PUSH_LATEST, SERVICE_GET_BINDINGS, SERVICE_SET_BINDINGS,
-    EID_MEASURE_TIME, STORE_KEY_PERSONS,
+    SERVICE_SEND_MESSAGE, SERVICE_SEND_TEXT, SERVICE_SEND_MARKDOWN,
+    SERVICE_SEND_IMAGE, SERVICE_SEND_NEWS, SERVICE_UPLOAD_IMAGE,
 )
 from .wecom import WeComClient, WXBizMsgCrypt, build_reply_xml, build_encrypted_reply_xml
-from . import chart, scale
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,14 +58,12 @@ SEND_IMAGE_SCHEMA = vol.Schema({
     vol.Required("media_id"): cv.string,
     vol.Optional("to_user"): cv.string,
 })
-PUSH_LATEST_SCHEMA = vol.Schema({
-    vol.Optional("person"): cv.string,
+SEND_NEWS_SCHEMA = vol.Schema({
+    vol.Required("articles"): list,
     vol.Optional("to_user"): cv.string,
 })
-GET_BINDINGS_SCHEMA = vol.Schema({})
-SET_BINDINGS_SCHEMA = vol.Schema({
-    vol.Required("bindings"): dict,
-    vol.Optional("persons"): list,
+UPLOAD_IMAGE_SCHEMA = vol.Schema({
+    vol.Required("image_b64"): cv.string,
 })
 
 
@@ -87,18 +83,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     crypt = WXBizMsgCrypt(
         data[CONF_TOKEN], data[CONF_ENCODING_AES_KEY], data[CONF_CORP_ID]
     )
-    store = scale.ScaleStore(hass)
-    await store.async_load()
 
-    hub = BridgeHub(hass, client, crypt, store, entry)
+    hub = BridgeHub(hass, client, crypt, entry)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = hub
 
-    # 注册回调视图
     hass.http.register_view(WeComCallbackView(hub))
-    # 注册通知平台
     await hass.config_entries.async_forward_entry_setups(entry, ["notify"])
 
-    # 注册通用服务
     async def _send_message(call):
         msgtype = call.data["msgtype"]
         to_user = call.data.get("to_user")
@@ -119,58 +110,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def _send_image(call):
         return await hub.async_send_image(call.data["media_id"], call.data.get("to_user"))
 
+    async def _send_news(call):
+        return await hub.async_send_news(call.data["articles"], call.data.get("to_user"))
+
+    async def _upload_image(call):
+        try:
+            raw = base64.b64decode(call.data["image_b64"])
+        except Exception as err:  # noqa: BLE001
+            return {"ok": False, "error": f"base64 解码失败: {err}"}
+        url = await hub.async_upload_img(raw)
+        return {"ok": True, "url": url}
+
     hass.services.async_register(DOMAIN, SERVICE_SEND_MESSAGE, _send_message, SEND_MESSAGE_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_SEND_TEXT, _send_text, SEND_TEXT_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_SEND_MARKDOWN, _send_markdown, SEND_MARKDOWN_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_SEND_IMAGE, _send_image, SEND_IMAGE_SCHEMA)
-
-    async def _push_latest(call):
-        return await hub.async_push_latest(
-            person=call.data.get("person"),
-            to_user=call.data.get("to_user"),
-        )
-
     hass.services.async_register(
-        DOMAIN, SERVICE_PUSH_LATEST, _push_latest,
-        schema=PUSH_LATEST_SCHEMA, supports_response=SupportsResponse.ONLY)
-
-    async def _get_bindings(call):
-        return {
-            "ok": True,
-            "bindings": dict(hub.store.data.get("bindings", {})),
-            "persons": list(hub.store.get_persons()),
-        }
-
-    async def _set_bindings(call):
-        bindings = call.data.get("bindings") or {}
-        if not isinstance(bindings, dict):
-            return {"ok": False, "error": "bindings 必须是对象"}
-        cleaned: dict[str, str] = {}
-        for uid, person in bindings.items():
-            u = str(uid).strip()
-            p = str(person or "").strip()
-            if u and p:
-                cleaned[u] = p
-        hub.store.data["bindings"] = cleaned
-        persons = call.data.get("persons")
-        if isinstance(persons, list):
-            hub.store.data[STORE_KEY_PERSONS] = [
-                str(x).strip() for x in persons if str(x).strip()
-            ]
-        await hub.store.async_save()
-        return {"ok": True, "bindings": cleaned,
-                "persons": list(hub.store.get_persons())}
-
+        DOMAIN, SERVICE_SEND_NEWS, _send_news, SEND_NEWS_SCHEMA,
+        supports_response=SupportsResponse.ONLY)
     hass.services.async_register(
-        DOMAIN, SERVICE_GET_BINDINGS, _get_bindings,
-        schema=GET_BINDINGS_SCHEMA, supports_response=SupportsResponse.ONLY)
-    hass.services.async_register(
-        DOMAIN, SERVICE_SET_BINDINGS, _set_bindings,
-        schema=SET_BINDINGS_SCHEMA, supports_response=SupportsResponse.ONLY)
+        DOMAIN, SERVICE_UPLOAD_IMAGE, _upload_image, UPLOAD_IMAGE_SCHEMA,
+        supports_response=SupportsResponse.ONLY)
 
-    # 监听体脂秤测量事件
-    entry.async_on_unload(hass.bus.async_listen(
-        "state_changed", hub.async_on_state_changed))
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     _LOGGER.info("HA 助手已加载：agent_id=%s callback=/%s",
@@ -190,13 +151,12 @@ async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 class BridgeHub:
-    """出站发送与业务编排。"""
+    """通用企微通道：凭据、发送、回调验签解密与事件广播。"""
 
-    def __init__(self, hass, client, crypt, store, entry):
+    def __init__(self, hass, client, crypt, entry):
         self.hass = hass
         self.client = client
         self.crypt = crypt
-        self.store = store
         self.entry = entry
 
     async def _call(self, func, *args, **kwargs):
@@ -219,108 +179,15 @@ class BridgeHub:
     async def async_send_news(self, articles, to_user=None):
         return await self._call(self.client.send_news, articles, to_user=to_user)
 
-    async def async_on_state_changed(self, event):
-        """体脂秤最近测量时间变化时，从 afu_scale 独立库取最新快照并推送给绑定用户。"""
-        ev = event.data
-        if ev.get("entity_id") != EID_MEASURE_TIME:
-            return
-        new_state = ev.get("new_state")
-        old_state = ev.get("old_state")
-        new = getattr(new_state, "state", None)
-        old = getattr(old_state, "state", None)
-        if not new or new == old:
-            return
-        # 等同批体重/体脂等实体更新完成、afu_scale 写库完成
-        import asyncio
-        await asyncio.sleep(0.6)
-        m = await scale.current_measurement(self.hass)
-        if not m or not m.get("id") or m.get("weight") is None:
-            return
-        mid = m["id"]
-        if mid == self.store.last_pushed_id():
-            return
-        # 仅当测量时间晚于上次已推送记录才推；避免删除/改归导致回退时重推旧记录。
-        # 以库内记录时间为准，不信任实体旧值（可能残留异常时间戳）。
-        def _parse_iso(v):
-            try:
-                from datetime import datetime as _dt
-                return _dt.fromisoformat(str(v).replace("Z", "+00:00"))
-            except Exception:  # noqa: BLE001
-                return None
-        last_dt, mid_dt = _parse_iso(self.store.last_pushed_id()), _parse_iso(mid)
-        if last_dt is not None and mid_dt is not None and mid_dt <= last_dt:
-            return
-        person = m.get("person")
-        targets = self.store.get_bindings_for_person(person) if person else []
-        if not targets:
-            _LOGGER.info("测量 %s %skg 无绑定用户或未识别，跳过", person, m["weight"])
-            await self.store.set_last_pushed_id(m["id"])
-            return
-        await self._send_trend_push(m, targets)
-        await self.store.set_last_pushed_id(m["id"])
-
-    async def _send_trend_push(self, m, targets):
-        """向 targets（企微 uid 列表）发送图文消息：趋势图主图 + 各维度文本区域。"""
-        person = m.get("person")
-        history = await scale.person_history(self.hass, person)
-        # 画图只取近 30 天，但底部统计与文案区间需要近 365 天数据，因此多取一份长历史
-        history_long = None
-        try:
-            history_long = await scale.person_history(self.hass, person, days=365)
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("获取 365 天历史失败，仅用 30 天: %s", err)
-        # 趋势图（体重 + BMI）渲染成 PNG，上传企微托管取图片 URL 后作为图文封面
-        image_url = None
-        try:
-            png = await self.hass.async_add_executor_job(
-                chart.render_trend_png, person, history_long or history)
-            if png:
-                image_url = await self._call(
-                    self.client.upload_img, png, "trend.png")
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("趋势图生成/上传失败，降级为文字推送: %s", err)
-        articles = scale.build_news_articles(m, history, history_long, image_url) if image_url else []
-        content = scale.format_push(m, history, history_long)
-        results = []
-        for uid in targets:
-            item = {"uid": uid}
-            if articles:
-                try:
-                    res = await self.async_send_news(articles, to_user=uid)
-                    item["news_errcode"] = res.get("errcode")
-                    _LOGGER.info("图文推送给 %s(%s): errcode=%s",
-                                 uid, person, res.get("errcode"))
-                except Exception as err:  # noqa: BLE001
-                    item["news_error"] = str(err)
-                    _LOGGER.warning("图文推送给 %s 失败，降级文字: %s", uid, err)
-            if "news_errcode" not in item or item["news_errcode"] != 0:
-                res = await self.async_send_text(content, to_user=uid)
-                item["text_errcode"] = res.get("errcode")
-                _LOGGER.info("文字降级推送给 %s(%s): errcode=%s",
-                             uid, person, res.get("errcode"))
-            results.append(item)
-        return {"image_url": image_url, "articles": articles,
-                "results": results, "content": content}
-
-    async def async_push_latest(self, person=None, to_user=None):
-        """手动补发最近一次测量（默认按绑定推送）；不改变已推送游标。"""
-        if person:
-            resp = await scale._svc(self.hass, "get_history", {"person": person, "days": 30})
-            rows = resp.get("measurements") or []
-            m = rows[-1] if rows else None
-        else:
-            m = await scale.current_measurement(self.hass)
-        if not m or not m.get("id") or m.get("weight") is None:
-            return {"ok": False, "error": "no measurement"}
-        person = m.get("person")
-        targets = [to_user] if to_user else self.store.get_bindings_for_person(person)
-        if not targets:
-            return {"ok": False, "error": f"no binding for {person}"}
-        res = await self._send_trend_push(m, targets)
-        return {"ok": True, "person": person, "id": m.get("id"), **res}
+    async def async_upload_img(self, data: bytes) -> str:
+        return await self._call(self.client.upload_img, data, "trend.png")
 
     async def async_handle_inbound(self, msg):
-        """处理解密后的入站消息，返回加密回复 XML（或空串）。"""
+        """处理解密后的入站消息，返回加密回复 XML（或空串）。
+
+        通道只负责 fire 事件；被动回复文本由可选业务集成（afu_scale）通过
+        handle_wecom_command 服务提供，通道不 import 任何业务代码。
+        """
         from_user = msg.get("FromUserName", "")
         msg_type = msg.get("MsgType", "")
         content = msg.get("Content", "")
@@ -339,7 +206,17 @@ class BridgeHub:
             self.hass.bus.async_fire(EVENT_INBOUND_MESSAGE, {
                 "from_user": from_user, "content": content, "raw": msg,
             })
-            reply = await scale.handle_command(self.hass, self.store, content, from_user)
+            reply = ""
+            if self.hass.services.has_service("afu_scale", "handle_wecom_command"):
+                try:
+                    resp = await self.hass.services.async_call(
+                        "afu_scale", "handle_wecom_command",
+                        {"content": content, "from_user": from_user},
+                        blocking=True, return_response=True,
+                    )
+                    reply = (resp or {}).get("reply", "")
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.warning("调用 afu_scale.handle_wecom_command 失败: %s", err)
             if reply:
                 reply_xml = build_reply_xml(from_user, to_user, reply, nonce, create_time)
                 encrypt = await self.hass.async_add_executor_job(self.crypt.encrypt, reply_xml)
@@ -380,7 +257,7 @@ class WeComCallbackView(HomeAssistantView):
             encrypted = root.findtext("Encrypt") or ""
             plain_xml = await self.hub.hass.async_add_executor_job(
                 self.hub.crypt.decrypt, encrypted)
-            msg = scale_parse_xml(plain_xml)
+            msg = parse_wecom_xml(plain_xml)
         except Exception as err:
             _LOGGER.error("解密回调失败: %s", err)
             return web.Response(text="", content_type="text/xml")
@@ -395,6 +272,6 @@ class WeComCallbackView(HomeAssistantView):
         return web.Response(text="", content_type="text/xml")
 
 
-def scale_parse_xml(xml_str):
+def parse_wecom_xml(xml_str):
     root = ET.fromstring(xml_str)
     return {child.tag: child.text for child in root}

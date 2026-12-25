@@ -63,38 +63,24 @@ send_image:
       selector:
         text:
 
-push_latest:
-  name: 补发最近一次体脂秤推送
-  description: 重新发送最近一次测量的趋势图与文字摘要（手动测试/补发用）
+send_news:
+  name: 发送图文消息
+  description: articles 为 1~8 条图文对象列表
   fields:
-    person:
-      name: 称重人
-      description: 留空取库内最新一条测量的归属
-      selector:
-        text:
-    to_user:
-      name: 目标 UserID
-      description: 留空按绑定推送
-      selector:
-        text:
-
-get_bindings:
-  name: 查询企业微信绑定
-  description: 返回当前企微 UserID 与称重人成员的绑定关系（供页面配置读取）
-  fields: {}
-
-set_bindings:
-  name: 保存企业微信绑定
-  description: 整体替换企微 UserID 与称重人成员的绑定关系（供页面配置保存）
-  fields:
-    bindings:
-      name: 绑定关系
-      description: 对象，键为企微 UserID，值为成员姓名
+    articles:
       required: true
       selector:
         object:
-    persons:
-      name: 成员名单
-      description: 可选，同步称重人名单（用于企微侧绑定/改归指令识别）
+    to_user:
       selector:
-        object:
+        text:
+
+upload_image:
+  name: 上传图片并返回 URL
+  description: 将 PNG 的 base64 编码上传企业微信托管，返回可外链图片 URL
+  fields:
+    image_b64:
+      name: 图片 base64
+      required: true
+      selector:
+        text:

@@ -5,7 +5,7 @@ from .client import WeComClient
 from .crypto import (WXBizMsgCrypt, parse_xml, build_reply_xml,
                      build_encrypted_reply_xml)
 
-__version__ = '0.1.0'
+__version__ = '0.2.0'
 __all__ = [
     'WeComClient',
     'WXBizMsgCrypt',
